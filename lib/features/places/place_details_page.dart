@@ -1,9 +1,9 @@
-
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../models/place.dart';
 import '../itinerary/itinerary_data.dart';
+import '../navigation/navigation_state.dart';
 
 class PlaceDetailsPage extends StatelessWidget {
   final Place place;
@@ -12,6 +12,13 @@ class PlaceDetailsPage extends StatelessWidget {
     super.key,
     required this.place,
   });
+
+  // Sets this place as the destination and opens the Map tab.
+  void _goHere(BuildContext context) {
+    NavigationState.destination.value = place;
+    NavigationState.tabIndex.value = 1; // 1 = Map tab
+    Navigator.of(context).pop();
+  }
 
   Future<void> _addToItinerary(BuildContext context) async {
     if (ItineraryData.containsPlace(place.name)) {
@@ -251,6 +258,20 @@ class PlaceDetailsPage extends StatelessWidget {
               title: 'Opening Hours',
               content: place.openingHours,
             ),
+
+            // Go here
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () {
+                  _goHere(context);
+                },
+                icon: const Icon(Icons.navigation),
+                label: const Text('Go here'),
+              ),
+            ),
+
+            const SizedBox(height: 12),
 
             // Add to itinerary
             SizedBox(

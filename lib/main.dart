@@ -9,8 +9,10 @@ import 'features/auth/welcome_page.dart';
 import 'features/home/home_page.dart';
 import 'features/map/map_page.dart';
 import 'features/places/places_page.dart';
+import 'features/commute/commute_page.dart';
 import 'features/itinerary/itinerary_page.dart';
 import 'features/history/history_page.dart';
+import 'features/navigation/navigation_state.dart';
 import 'firebase_options.dart';
 
 Future<void> main() async {
@@ -76,7 +78,8 @@ class MainNavigationPage extends StatefulWidget {
   const MainNavigationPage({super.key});
 
   @override
-  State<MainNavigationPage> createState() => _MainNavigationPageState();
+  State<MainNavigationPage> createState() =>
+      _MainNavigationPageState();
 }
 
 class _MainNavigationPageState extends State<MainNavigationPage> {
@@ -86,9 +89,38 @@ class _MainNavigationPageState extends State<MainNavigationPage> {
     HomePage(),
     MapPage(),
     PlacesPage(),
+    CommutePage(),
     ItineraryPage(),
     HistoryPage(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+
+    // Fresh start every time the main app opens.
+    NavigationState.destination.value = null;
+    NavigationState.tabIndex.value = 0;
+
+    NavigationState.tabIndex.addListener(_onTabRequested);
+  }
+
+  @override
+  void dispose() {
+    NavigationState.tabIndex.removeListener(_onTabRequested);
+    super.dispose();
+  }
+
+  // Runs whenever any page asks to switch tabs (for example "Go here").
+  void _onTabRequested() {
+    final requested = NavigationState.tabIndex.value;
+
+    if (mounted && requested != _currentIndex) {
+      setState(() {
+        _currentIndex = requested;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -97,9 +129,8 @@ class _MainNavigationPageState extends State<MainNavigationPage> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
         onDestinationSelected: (index) {
-          setState(() {
-            _currentIndex = index;
-          });
+          // The listener above updates _currentIndex for us.
+          NavigationState.tabIndex.value = index;
         },
         destinations: const [
           NavigationDestination(
@@ -116,6 +147,11 @@ class _MainNavigationPageState extends State<MainNavigationPage> {
             icon: Icon(Icons.place_outlined),
             selectedIcon: Icon(Icons.place),
             label: 'Places',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.directions_bus_outlined),
+            selectedIcon: Icon(Icons.directions_bus),
+            label: 'Commute',
           ),
           NavigationDestination(
             icon: Icon(Icons.event_note_outlined),

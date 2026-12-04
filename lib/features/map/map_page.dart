@@ -7,14 +7,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geofencing_api/geofencing_api.dart' as geofence;
 import 'package:geolocator/geolocator.dart' as geo;
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 
 import '../../models/place_data.dart';
 import '../../models/place.dart';
 import '../places/place_details_page.dart';
 
 class MapPage extends StatefulWidget {
-  const MapPage({super.key});
+  /// Optional destination passed from the Itinerary "Go here" button.
+  final Place? destination;
+
+  const MapPage({super.key, this.destination});
 
   @override
   State<MapPage> createState() => _MapPageState();
@@ -39,6 +42,8 @@ class _MapPageState extends State<MapPage>
   final MapController _mapController = MapController();
 
   List<Polygon> muntinlupaBoundary = [];
+  List<Polyline> muntinlupaOutlines = [];
+  String boundaryStatus = 'Loading Muntinlupa boundary...';
 
   static const double geofenceRadius = 100;
 
@@ -60,6 +65,17 @@ class _MapPageState extends State<MapPage>
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     )..repeat();
+
+    // Select the destination marker when MapPage is opened from Itinerary.
+    final destination = widget.destination;
+    if (destination != null) {
+      final destinationIndex = allPlaces.indexWhere(
+        (place) => place.id == destination.id,
+      );
+      if (destinationIndex != -1) {
+        selectedMarkerIndex = destinationIndex;
+      }
+    }
 
     _loadMuntinlupaBoundary();
     _startLocationTracking();
@@ -83,6 +99,7 @@ class _MapPageState extends State<MapPage>
           geoJson['features'] as List<dynamic>;
 
       final List<Polygon> polygons = [];
+      final List<Polyline> outlines = [];
 
       for (final feature in features) {
         final geometry = feature['geometry'];
@@ -106,9 +123,8 @@ class _MapPageState extends State<MapPage>
                 _convertRingToLatLng(ring);
 
             if (points.length >= 3) {
-              polygons.add(
-                _createBoundaryPolygon(points),
-              );
+              polygons.add(_createBoundaryPolygon(points));
+              outlines.add(_createBoundaryOutline(points));
             }
           }
         } else if (geometryType == 'MultiPolygon') {
@@ -124,9 +140,8 @@ class _MapPageState extends State<MapPage>
                   _convertRingToLatLng(ring);
 
               if (points.length >= 3) {
-                polygons.add(
-                  _createBoundaryPolygon(points),
-                );
+                polygons.add(_createBoundaryPolygon(points));
+                outlines.add(_createBoundaryOutline(points));
               }
             }
           }
@@ -139,6 +154,10 @@ class _MapPageState extends State<MapPage>
 
       setState(() {
         muntinlupaBoundary = polygons;
+        muntinlupaOutlines = outlines;
+        boundaryStatus = polygons.isEmpty
+            ? 'Boundary file loaded but no polygons found'
+            : 'Boundary: ${polygons.length} polygon(s), ${outlines.length} outline(s)';
       });
 
       dev.log(
@@ -146,6 +165,11 @@ class _MapPageState extends State<MapPage>
         '${polygons.length} polygon(s)',
       );
     } catch (e, s) {
+      if (mounted) {
+        setState(() {
+          boundaryStatus = 'Boundary loading failed: $e';
+        });
+      }
       dev.log(
         'Failed to load Muntinlupa boundary: $e',
         stackTrace: s,
@@ -176,16 +200,22 @@ class _MapPageState extends State<MapPage>
     }).toList();
   }
 
-  Polygon _createBoundaryPolygon(
-    List<LatLng> points,
-  ) {
+  // Light blue interior. The boundary line is rendered separately
+  // using PolylineLayer to avoid relying on polygon border rendering.
+  Polygon _createBoundaryPolygon(List<LatLng> points) {
     return Polygon(
       points: points,
-      color: Colors.blue.withValues(
-        alpha: 0.10,
-      ),
-      borderColor: Colors.blue,
-      borderStrokeWidth: 3,
+      color: const Color(0xFF2196F3).withValues(alpha: 0.12),
+      borderColor: Colors.transparent,
+      borderStrokeWidth: 0,
+    );
+  }
+
+  Polyline _createBoundaryOutline(List<LatLng> points) {
+    return Polyline(
+      points: points,
+      color: const Color(0xFF008CFF),
+      strokeWidth: 5,
     );
   }
 
@@ -665,6 +695,13 @@ class _MapPageState extends State<MapPage>
       121.0370,
     );
 
+    // If a destination was passed from Itinerary, open the map there
+    // instead of starting zoomed out over the whole city.
+    final destination = widget.destination;
+    final initialCenter = destination == null
+        ? muntinlupa
+        : LatLng(destination.latitude, destination.longitude);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -675,9 +712,9 @@ class _MapPageState extends State<MapPage>
         children: [
           FlutterMap(
             mapController: _mapController,
-            options: const MapOptions(
-              initialCenter: muntinlupa,
-              initialZoom: 14,
+            options: MapOptions(
+              initialCenter: initialCenter,
+              initialZoom: destination == null ? 14 : 16,
             ),
             children: [
               // ------------------------------------------------
@@ -695,14 +732,25 @@ class _MapPageState extends State<MapPage>
               // MUNTINLUPA AREA
               // ------------------------------------------------
 
-              if (muntinlupaBoundary.isNotEmpty)
-                PolygonLayer(
-                  polygons:
-                      muntinlupaBoundary,
-                  invertedFill:
-                      Colors.black.withValues(
-                    alpha: 0.25,
-                  ),
+              // Custom Canvas layer: draw outside shading, inside fill,
+              // and blue outline together, independent of PolygonLayer.
+              // MapCamera.of rebuilds this layer when the map moves/zooms.
+              if (muntinlupaOutlines.isNotEmpty)
+                Builder(
+                  builder: (mapContext) {
+                    final camera = MapCamera.of(mapContext);
+                    return IgnorePointer(
+                      child: CustomPaint(
+                        size: Size.infinite,
+                        painter: _MuntinlupaBoundaryPainter(
+                          camera: camera,
+                          rings: muntinlupaOutlines
+                              .map((line) => line.points)
+                              .toList(),
+                        ),
+                      ),
+                    );
+                  },
                 ),
 
               // ------------------------------------------------
@@ -825,29 +873,6 @@ class _MapPageState extends State<MapPage>
               ),
             ),
           ),
-
-          // ----------------------------------------------------
-          // GPS STREAM DEBUG STATUS
-          // ----------------------------------------------------
-
-          if (userLocation != null)
-            Positioned(
-              top: 16,
-              left: 16,
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Text(
-                    'GPS: ${userLocation!.latitude.toStringAsFixed(6)}, '
-                    '${userLocation!.longitude.toStringAsFixed(6)}',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            ),
 
           // ----------------------------------------------------
           // LOCATION LOADING
@@ -1068,5 +1093,74 @@ class _MapPageState extends State<MapPage>
     geofence.Geofencing.instance.stop();
 
     super.dispose();
+  }
+}
+
+// Paints the boundary directly on the map's canvas. This avoids relying
+// on PolygonLayer / PolylineLayer rendering while keeping all map controls.
+class _MuntinlupaBoundaryPainter extends CustomPainter {
+  final MapCamera camera;
+  final List<List<LatLng>> rings;
+
+  const _MuntinlupaBoundaryPainter({
+    required this.camera,
+    required this.rings,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (rings.isEmpty || size.isEmpty) return;
+
+    final boundary = Path()..fillType = PathFillType.evenOdd;
+    bool hasPoints = false;
+
+    for (final ring in rings) {
+      if (ring.length < 3) continue;
+      final first = camera.latLngToScreenOffset(ring.first);
+      boundary.moveTo(first.dx, first.dy);
+      for (final point in ring.skip(1)) {
+        final position = camera.latLngToScreenOffset(point);
+        boundary.lineTo(position.dx, position.dy);
+      }
+      boundary.close();
+      hasPoints = true;
+    }
+    if (!hasPoints) return;
+
+    // Gray shading outside Muntinlupa, clipped to the visible map.
+    final viewport = Path()..addRect(Offset.zero & size);
+    final outside = Path.combine(
+      PathOperation.difference,
+      viewport,
+      boundary,
+    );
+    canvas.drawPath(
+      outside,
+      Paint()..color = const Color(0x59000000),
+    );
+
+    // Light blue inside the city.
+    canvas.drawPath(
+      boundary,
+      Paint()
+        ..style = PaintingStyle.fill
+        ..color = const Color(0x262196F3),
+    );
+
+    // Bright blue city boundary.
+    canvas.drawPath(
+      boundary,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4.5
+        ..strokeJoin = StrokeJoin.round
+        ..color = const Color(0xFF008CFF)
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _MuntinlupaBoundaryPainter oldDelegate) {
+    return oldDelegate.camera != camera || oldDelegate.rings != rings;
   }
 }

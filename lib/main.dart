@@ -1,7 +1,11 @@
+
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
+import 'core/services/connectivity_service.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/login_page.dart';
 import 'features/auth/register_page.dart';
@@ -85,6 +89,15 @@ class MainNavigationPage extends StatefulWidget {
 class _MainNavigationPageState extends State<MainNavigationPage> {
   int _currentIndex = 0;
 
+  // Network connectivity state.
+  NetworkStatus _networkStatus = NetworkStatus.unknown;
+
+  StreamSubscription<NetworkStatus>? _networkSubscription;
+
+  // Prevents an older initial check from overriding
+  // a newer connectivity event.
+  int _networkRevision = 0;
+
   final List<Widget> _pages = const [
     HomePage(),
     MapPage(),
@@ -103,17 +116,64 @@ class _MainNavigationPageState extends State<MainNavigationPage> {
     NavigationState.tabIndex.value = 0;
 
     NavigationState.tabIndex.addListener(_onTabRequested);
+
+    // Start monitoring network connectivity.
+    _initializeConnectivity();
+  }
+
+  Future<void> _initializeConnectivity() async {
+    final service = ConnectivityService.instance;
+
+    // Listen for network changes.
+    _networkSubscription = service.statusStream.listen(
+      (status) {
+        _networkRevision++;
+        _updateNetworkStatus(status);
+      },
+      onError: (Object error) {
+        _networkRevision++;
+        _updateNetworkStatus(NetworkStatus.unknown);
+      },
+    );
+
+    // Check the initial network status.
+    final revision = _networkRevision;
+    final initialStatus = await service.checkStatus();
+
+    if (!mounted || revision != _networkRevision) {
+      return;
+    }
+
+    _updateNetworkStatus(initialStatus);
+  }
+
+  void _updateNetworkStatus(NetworkStatus status) {
+    if (!mounted || status == _networkStatus) {
+      return;
+    }
+
+    setState(() {
+      _networkStatus = status;
+    });
   }
 
   @override
   void dispose() {
     NavigationState.tabIndex.removeListener(_onTabRequested);
+
+    // Stop listening when the main navigation page closes.
+    _networkSubscription?.cancel();
+
     super.dispose();
   }
 
-  // Runs whenever any page asks to switch tabs (for example "Go here").
+  // Runs whenever any page asks to switch tabs.
   void _onTabRequested() {
     final requested = NavigationState.tabIndex.value;
+
+    if (requested < 0 || requested >= _pages.length) {
+      return;
+    }
 
     if (mounted && requested != _currentIndex) {
       setState(() {
@@ -122,14 +182,83 @@ class _MainNavigationPageState extends State<MainNavigationPage> {
     }
   }
 
+  Widget _buildNetworkBanner() {
+    if (_networkStatus != NetworkStatus.offline) {
+      return const SizedBox.shrink();
+    }
+
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 12,
+        ),
+        decoration: const BoxDecoration(
+          color: Color(0xFFFFF3CD),
+          border: Border(
+            top: BorderSide(
+              color: Color(0xFFFFD966),
+            ),
+          ),
+        ),
+        child: const Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              Icons.wifi_off,
+              color: Color(0xFF856404),
+              size: 24,
+            ),
+            SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'No network connection',
+                    style: TextStyle(
+                      color: Color(0xFF856404),
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    'You can still browse locally available information. '
+                    'Some online features may be unavailable.',
+                    style: TextStyle(
+                      color: Color(0xFF856404),
+                      fontSize: 12,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: _pages[_currentIndex],
+      body: Column(
+        children: [
+          Expanded(
+            child: _pages[_currentIndex],
+          ),
+
+          // Visible across all six main navigation tabs.
+          _buildNetworkBanner(),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
         onDestinationSelected: (index) {
-          // The listener above updates _currentIndex for us.
           NavigationState.tabIndex.value = index;
         },
         destinations: const [

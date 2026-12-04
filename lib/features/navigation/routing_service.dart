@@ -6,15 +6,25 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 
-class RoadRoute {
-  final List<LatLng> points;
+// ============================================
+// TURN-BY-TURN ROUTE STEP
+// ============================================
+
+class RouteStep {
+  final String instruction;
   final double distanceMeters;
   final double durationSeconds;
+  final int type;
+  final int startIndex;
+  final int endIndex;
 
-  const RoadRoute({
-    required this.points,
+  const RouteStep({
+    required this.instruction,
     required this.distanceMeters,
     required this.durationSeconds,
+    required this.type,
+    required this.startIndex,
+    required this.endIndex,
   });
 
   String get formattedDistance {
@@ -37,7 +47,57 @@ class RoadRoute {
 
     return '$hours hr $remainingMinutes min';
   }
+
+  bool get isArrival => type == 10;
+
+  bool get isDeparture => type == 11;
 }
+
+// ============================================
+// ROAD ROUTE MODEL
+// ============================================
+
+class RoadRoute {
+  final List<LatLng> points;
+  final double distanceMeters;
+  final double durationSeconds;
+
+  final List<RouteStep> steps;
+
+  const RoadRoute({
+    required this.points,
+    required this.distanceMeters,
+    required this.durationSeconds,
+    this.steps = const [],
+  });
+
+  bool get hasInstructions => steps.isNotEmpty;
+
+  String get formattedDistance {
+    if (distanceMeters < 1000) {
+      return '${distanceMeters.round()} m';
+    }
+
+    return '${(distanceMeters / 1000).toStringAsFixed(2)} km';
+  }
+
+  String get formattedDuration {
+    final minutes = (durationSeconds / 60).ceil();
+
+    if (minutes < 60) {
+      return '$minutes min';
+    }
+
+    final hours = minutes ~/ 60;
+    final remainingMinutes = minutes % 60;
+
+    return '$hours hr $remainingMinutes min';
+  }
+}
+
+// ============================================
+// ROUTING SERVICE
+// ============================================
 
 class RoutingService {
   static const String _baseUrl =
@@ -432,10 +492,20 @@ class RoutingService {
         );
       }
 
+      // ========================================
+      // PARSE TURN-BY-TURN INSTRUCTIONS
+      // ========================================
+
+      final steps = _parseRouteSteps(
+        data: data,
+        pointCount: points.length,
+      );
+
       return RoadRoute(
         points: List<LatLng>.unmodifiable(points),
         distanceMeters: distance,
         durationSeconds: duration,
+        steps: steps,
       );
     } on TimeoutException {
       throw RoutingException(
@@ -453,6 +523,128 @@ class RoutingService {
         'Please check your internet connection.',
       );
     }
+  }
+
+  // ============================================
+  // TURN-BY-TURN INSTRUCTION VALIDATION
+  // ============================================
+  //
+  // Instructions are optional.
+  //
+  // If the backend does not provide instructions,
+  // or if any instruction is invalid, return an
+  // empty list without breaking the route preview.
+
+  static List<RouteStep> _parseRouteSteps({
+    required Map<String, dynamic> data,
+    required int pointCount,
+  }) {
+    if (data['instructionsAvailable'] != true ||
+        pointCount < 2) {
+      return const [];
+    }
+
+    final rawSteps = data['steps'];
+
+    if (rawSteps is! List || rawSteps.isEmpty) {
+      return const [];
+    }
+
+    final steps = <RouteStep>[];
+
+    int? previousEndIndex;
+
+    for (final rawStep in rawSteps) {
+      if (rawStep is! Map) {
+        return const [];
+      }
+
+      final instruction = rawStep['instruction'];
+      final rawDistance = rawStep['distanceMeters'];
+      final rawDuration = rawStep['durationSeconds'];
+      final type = rawStep['type'];
+      final startIndex = rawStep['startIndex'];
+      final endIndex = rawStep['endIndex'];
+
+      // Validate instruction text.
+
+      if (instruction is! String ||
+          instruction.trim().isEmpty) {
+        return const [];
+      }
+
+      // Validate distance and duration types.
+
+      if (rawDistance is! num ||
+          rawDuration is! num) {
+        return const [];
+      }
+
+      final distance = rawDistance.toDouble();
+      final duration = rawDuration.toDouble();
+
+      if (!distance.isFinite ||
+          !duration.isFinite ||
+          distance < 0 ||
+          duration < 0) {
+        return const [];
+      }
+
+      // Validate maneuver type.
+
+      if (type is! int || type < 0) {
+        return const [];
+      }
+
+      // Validate geometry waypoint indexes.
+
+      if (startIndex is! int ||
+          endIndex is! int ||
+          startIndex < 0 ||
+          endIndex < 0 ||
+          startIndex >= pointCount ||
+          endIndex >= pointCount ||
+          startIndex > endIndex) {
+        return const [];
+      }
+
+      // First instruction must start at the
+      // beginning of the route geometry.
+
+      if (steps.isEmpty && startIndex != 0) {
+        return const [];
+      }
+
+      // Every instruction must connect to the
+      // previous instruction's endpoint.
+
+      if (previousEndIndex != null &&
+          startIndex != previousEndIndex) {
+        return const [];
+      }
+
+      steps.add(
+        RouteStep(
+          instruction: instruction.trim(),
+          distanceMeters: distance,
+          durationSeconds: duration,
+          type: type,
+          startIndex: startIndex,
+          endIndex: endIndex,
+        ),
+      );
+
+      previousEndIndex = endIndex;
+    }
+
+    // Instructions must cover the entire route.
+
+    if (steps.isEmpty ||
+        steps.last.endIndex != pointCount - 1) {
+      return const [];
+    }
+
+    return List<RouteStep>.unmodifiable(steps);
   }
 
   // ============================================
